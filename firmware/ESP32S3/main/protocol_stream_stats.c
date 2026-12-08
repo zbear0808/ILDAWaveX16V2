@@ -27,6 +27,9 @@ void protocol_stream_stats_add_samples(protocol_stream_source_t source, uint32_t
     case PROTOCOL_STREAM_ILW:
         s_stats.ilw_samples += samples;
         break;
+    case PROTOCOL_STREAM_FB4:
+        s_stats.fb4_samples += samples;
+        break;
     default:
         break;
     }
@@ -54,6 +57,9 @@ void protocol_stream_stats_add_dropped(protocol_stream_source_t source, uint32_t
         break;
     case PROTOCOL_STREAM_ILW:
         s_stats.ilw_dropped += samples;
+        break;
+    case PROTOCOL_STREAM_FB4:
+        s_stats.fb4_dropped += samples;
         break;
     default:
         break;

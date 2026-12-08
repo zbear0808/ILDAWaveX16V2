@@ -19,6 +19,8 @@ set(COMMON_SRCS
     "etherdream_protocol.c"
     "idn_protocol.c"
     "ilw_protocol.c"
+    "fb4_core.c"
+    "fb4_protocol.c"
 )
 
 if(BOARD_VERSION EQUAL 1)

@@ -27,6 +27,7 @@
 #include "idn_protocol.h"
 #include "etherdream_protocol.h"
 #include "ilw_protocol.h"
+#include "fb4_protocol.h"
 
 static const char *TAG = "web";
 
@@ -37,9 +38,9 @@ static QueueHandle_t s_preview_queue = NULL;
 #define WEB_SERVER_TASK_STACK_BYTES 16384
 #define WEB_SD_PATH_MAX 191
 #define WEB_SD_REL_PATH_MAX (WEB_SD_PATH_MAX - sizeof(SD_MOUNT_POINT))
-#define WEB_RP_STATUS_JSON_BYTES 2560
+#define WEB_RP_STATUS_JSON_BYTES 2816
 #define WEB_NETWORK_JSON_BYTES 2048
-#define WEB_PROTOCOL_JSON_BYTES 960
+#define WEB_PROTOCOL_JSON_BYTES 1536
 #define WEB_JSON_CHUNK_BYTES 768
 #define WEB_PREVIEW_TASK_STACK_BYTES WEB_SERVER_TASK_STACK_BYTES
 #define WEB_PREVIEW_QUEUE_LENGTH 2
@@ -804,10 +805,12 @@ static esp_err_t rp_status_get_handler(httpd_req_t *req)
             "\"stream_idn_samples\":%lu,"
             "\"stream_etherdream_samples\":%lu,"
             "\"stream_ilw_samples\":%lu,"
+            "\"stream_fb4_samples\":%lu,"
             "\"stream_sd_ilda_dropped\":%lu,"
             "\"stream_idn_dropped\":%lu,"
             "\"stream_etherdream_dropped\":%lu,"
             "\"stream_ilw_dropped\":%lu,"
+            "\"stream_fb4_dropped\":%lu,"
             "\"test_stream_running\":%s,"
             "\"ilda_running\":%s,"
             "\"ilda_file\":\"%s\","
@@ -855,10 +858,12 @@ static esp_err_t rp_status_get_handler(httpd_req_t *req)
         (unsigned long)streams.idn_samples,
         (unsigned long)streams.etherdream_samples,
         (unsigned long)streams.ilw_samples,
+        (unsigned long)streams.fb4_samples,
         (unsigned long)streams.sd_ilda_dropped,
         (unsigned long)streams.idn_dropped,
         (unsigned long)streams.etherdream_dropped,
         (unsigned long)streams.ilw_dropped,
+        (unsigned long)streams.fb4_dropped,
         rp.test_stream_running ? "true" : "false",
         ilda_player_is_running() ? "true" : "false",
         escaped_ilda_file,
@@ -1052,6 +1057,9 @@ static esp_err_t protocol_config_get_handler(httpd_req_t *req)
     protocol_settings_get(&cfg);
     protocol_settings_get_active(&active);
 
+    fb4_status_t fb4;
+    fb4_protocol_get_status(&fb4);
+
     char *json = malloc(WEB_PROTOCOL_JSON_BYTES);
     if (!json) {
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "No memory");
@@ -1073,12 +1081,26 @@ static esp_err_t protocol_config_get_handler(httpd_req_t *req)
             "\"ilw_enabled\":%s,"
             "\"ilw_transport\":\"UDP\","
             "\"ilw_udp_port\":%d,"
+            "\"fb4_enabled\":%s,"
+            "\"fb4_tcp_port\":%d,"
+            "\"fb4_udp_port\":%d,"
+            "\"fb4_key_file\":\"%s\","
+            "\"fb4_key_loaded\":%s,"
+            "\"fb4_serial\":%lu,"
+            "\"fb4_connected\":%s,"
+            "\"fb4_host\":\"%s\","
+            "\"fb4_output_enabled\":%s,"
+            "\"fb4_frames\":%lu,"
+            "\"fb4_frames_dropped\":%lu,"
+            "\"fb4_frames_undecodable\":%lu,"
+            "\"fb4_frames_oversize\":%lu,"
             "\"reboot_required\":%s,"
             "\"active\":{"
                 "\"sd_ilda_enabled\":true,"
                 "\"idn_enabled\":%s,"
                 "\"etherdream_enabled\":%s,"
-                "\"ilw_enabled\":%s"
+                "\"ilw_enabled\":%s,"
+                "\"fb4_enabled\":%s"
             "}"
         "}",
         cfg.idn_enabled ? "true" : "false",
@@ -1088,10 +1110,24 @@ static esp_err_t protocol_config_get_handler(httpd_req_t *req)
         ETHERDREAM_PROTOCOL_UDP_PORT,
         cfg.ilw_enabled ? "true" : "false",
         ILW_PROTOCOL_UDP_PORT,
+        cfg.fb4_enabled ? "true" : "false",
+        FB4_PROTOCOL_TCP_PORT,
+        FB4_PROTOCOL_UDP_PORT,
+        FB4_KEY_TABLE_FILE,
+        fb4.key_table_loaded ? "true" : "false",
+        (unsigned long)fb4.serial,
+        fb4.connected ? "true" : "false",
+        fb4.host,
+        fb4.output_enabled ? "true" : "false",
+        (unsigned long)fb4.frames,
+        (unsigned long)fb4.frames_dropped,
+        (unsigned long)fb4.frames_undecodable,
+        (unsigned long)fb4.frames_oversize,
         protocol_settings_pending_reboot() ? "true" : "false",
         active.idn_enabled ? "true" : "false",
         active.etherdream_enabled ? "true" : "false",
-        active.ilw_enabled ? "true" : "false"
+        active.ilw_enabled ? "true" : "false",
+        active.fb4_enabled ? "true" : "false"
     );
 
     set_common_response_headers(req);
@@ -1133,6 +1169,12 @@ static esp_err_t protocol_config_post_handler(httpd_req_t *req)
         cfg.ilw_enabled = form_value_enabled(value);
     } else {
         cfg.ilw_enabled = false;
+    }
+
+    if (form_get_value(body, "fb4_enabled", value, sizeof(value))) {
+        cfg.fb4_enabled = form_value_enabled(value);
+    } else {
+        cfg.fb4_enabled = false;
     }
 
     ret = protocol_settings_save(&cfg);
@@ -1234,6 +1276,7 @@ static esp_err_t stop_everything_safe(void)
     esp_err_t ilda_ret = ilda_player_stop_and_wait(1500);
     rp_manager_stop_test_stream();
     ilw_protocol_stop();
+    fb4_protocol_stop();
 
     esp_err_t stop_ret = rp_manager_output_force_stop();
     esp_err_t clear_ret = rp_manager_clear_buffer();
@@ -1708,6 +1751,7 @@ static const char *html_page =
 "<tr><td>ILDA IDN</td><td class='v' id='protoRateIdn'>0</td><td id='protoStateIdn' class='muted'>Idle</td></tr>"
 "<tr><td>Ether Dream</td><td class='v' id='protoRateEther'>0</td><td id='protoStateEther' class='muted'>Idle</td></tr>"
 "<tr><td>ILW-UDP</td><td class='v' id='protoRateIlw'>0</td><td id='protoStateIlw' class='muted'>Idle</td></tr>"
+"<tr><td>FB4 (BEYOND)</td><td class='v' id='protoRateFb4'>0</td><td id='protoStateFb4' class='muted'>Idle</td></tr>"
 "</tbody></table></div></div>"
 "</div>"
 
@@ -1774,6 +1818,7 @@ static const char *html_page =
 "<tr><td>ILDA IDN</td><td><label class='checkrow'><input id='protoIdnEnabled' type='checkbox'>On</label></td><td class='muted' id='protoIdnActive'>--</td><td><span id='protoIdnTransport'>UDP</span> port <span id='protoIdnPort'>--</span></td></tr>"
 "<tr><td>Ether Dream</td><td><label class='checkrow'><input id='protoEtherEnabled' type='checkbox'>On</label></td><td class='muted' id='protoEtherActive'>--</td><td>TCP port <span id='protoEtherTcp'>--</span>, UDP discovery port <span id='protoEtherUdp'>--</span></td></tr>"
 "<tr><td>ILW-UDP</td><td><label class='checkrow'><input id='protoIlwEnabled' type='checkbox'>On</label></td><td class='muted' id='protoIlwActive'>--</td><td><span id='protoIlwTransport'>UDP</span> port <span id='protoIlwPort'>--</span></td></tr>"
+"<tr><td>FB4 emulation (BEYOND)</td><td><label class='checkrow'><input id='protoFb4Enabled' type='checkbox'>On</label></td><td class='muted' id='protoFb4Active'>--</td><td>TCP port <span id='protoFb4Tcp'>--</span>, UDP discovery port <span id='protoFb4Udp'>--</span>. <span id='protoFb4Info'>--</span></td></tr>"
 "</tbody></table></div>"
 "<div class='actions'><button class='green' onclick='saveProtocolSettings()'>Save protocol settings</button><button onclick='restartDevice()'>Reboot</button></div><div id='protoSaveMsg' class='saveMsg'>Settings are saved to flash and applied on boot.</div></div>"
 "</section>"
@@ -1862,7 +1907,7 @@ static const char *html_page =
 "</main></div>"
 
 "<script>"
-"let rateLimitDirty=false;let colorShiftDirty=false;let prev=null;let rates={underruns:0,payload:0,packets:0,bad:0,dropped:0,rxTimeouts:0,sd:0,idn:0,ether:0,ilw:0};let bufDirty=false;let mirrorDirty=false;let lastRpStatus=null;let lastSdSig=null;let currentSdPath='';let diagBase=null;let testColorMask=7;"
+"let rateLimitDirty=false;let colorShiftDirty=false;let prev=null;let rates={underruns:0,payload:0,packets:0,bad:0,dropped:0,rxTimeouts:0,sd:0,idn:0,ether:0,ilw:0,fb4:0};let bufDirty=false;let mirrorDirty=false;let lastRpStatus=null;let lastSdSig=null;let currentSdPath='';let diagBase=null;let testColorMask=7;"
 "function showTab(id,btn){btn=btn||document.querySelector('.nav button[data-tab='+id+']');document.querySelectorAll('.section').forEach(s=>s.classList.remove('active'));document.getElementById(id).classList.add('active');document.querySelectorAll('.nav button').forEach(b=>b.classList.remove('active'));if(btn)btn.classList.add('active');document.getElementById('crumb').innerText=btn?btn.innerText:id;if(id==='playback')loadSdFiles();if(id==='protocols')loadProtocolSettings();if(id==='network')loadNetworkSettings();}"
 "function post(url){return fetch(url,{method:'POST'}).then(r=>r.text()).then(t=>{console.log(url,t);setTimeout(update,120);return t;});}"
 "function refreshEngine(){return post('/api/scan/refresh');}"
@@ -1917,8 +1962,9 @@ static const char *html_page =
 "function setSystemMsg(t,kind){let e=document.getElementById('systemMsg');if(e){e.innerText=t;e.className='saveMsg '+(kind||'');}}"
 "function setBufMsg(t,kind){let e=document.getElementById('bufSaveMsg');if(e){e.innerText=t;e.className='saveMsg '+(kind||'');}}"
 "function setMirrorMsg(t,kind){let e=document.getElementById('mirrorSaveMsg');if(e){e.innerText=t;e.className='saveMsg '+(kind||'');}}"
-"function loadProtocolSettings(){return fetch('/api/protocols/config').then(r=>r.json()).then(j=>{setChecked('protoSdEnabled',true);setChecked('protoIdnEnabled',j.idn_enabled);setChecked('protoEtherEnabled',j.etherdream_enabled);setChecked('protoIlwEnabled',j.ilw_enabled);setText('protoIdnTransport',j.idn_transport||'UDP');setText('protoIdnPort',j.idn_udp_port);setText('protoEtherTcp',j.etherdream_tcp_port);setText('protoEtherUdp',j.etherdream_udp_port);setText('protoIlwTransport',j.ilw_transport||'UDP');setText('protoIlwPort',j.ilw_udp_port);let a=j.active||{};setText('protoIdnActive',a.idn_enabled?'Enabled':'Disabled');setText('protoEtherActive',a.etherdream_enabled?'Enabled':'Disabled');setText('protoIlwActive',a.ilw_enabled?'Enabled':'Disabled');setClass('protoIdnActive',a.idn_enabled?'v status-ok':'v status-warn');setClass('protoEtherActive',a.etherdream_enabled?'v status-ok':'v status-warn');setClass('protoIlwActive',a.ilw_enabled?'v status-ok':'v status-warn');setProtoMsg(j.reboot_required?'Saved settings pending restart':'Settings are saved to flash and applied on boot.',j.reboot_required?'ok':'');}).catch(e=>setProtoMsg('Protocol settings load failed','err'));}"
-"function saveProtocolSettings(){let p=new URLSearchParams();p.set('sd_ilda_enabled','1');p.set('idn_enabled',checked('protoIdnEnabled')?'1':'0');p.set('etherdream_enabled',checked('protoEtherEnabled')?'1':'0');p.set('ilw_enabled',checked('protoIlwEnabled')?'1':'0');return fetch('/api/protocols/config',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:p.toString()}).then(r=>r.text().then(t=>{if(!r.ok){throw new Error(t.startsWith('ERR ')?t.substring(4):t);}setProtoMsg('Saved. Restart device to apply.','ok');loadProtocolSettings();return t;})).catch(e=>setProtoMsg(e.message||'Save failed','err'));}"
+"function fb4Info(j){if(!(j.active||{}).fb4_enabled)return 'Needs '+j.fb4_key_file+' in the SD root.';let s='Serial '+j.fb4_serial+', key table '+(j.fb4_key_loaded?'loaded':'missing ('+j.fb4_key_file+')')+'. ';s+=j.fb4_connected?('BEYOND '+j.fb4_host+(j.fb4_output_enabled?', output on':', output off')):'Waiting for BEYOND';return s+'. Frames '+j.fb4_frames+', dropped '+j.fb4_frames_dropped+', undecoded '+j.fb4_frames_undecodable+'.';}"
+"function loadProtocolSettings(){return fetch('/api/protocols/config').then(r=>r.json()).then(j=>{setChecked('protoSdEnabled',true);setChecked('protoIdnEnabled',j.idn_enabled);setChecked('protoEtherEnabled',j.etherdream_enabled);setChecked('protoIlwEnabled',j.ilw_enabled);setChecked('protoFb4Enabled',j.fb4_enabled);setText('protoFb4Tcp',j.fb4_tcp_port);setText('protoFb4Udp',j.fb4_udp_port);setText('protoFb4Info',fb4Info(j));setText('protoIdnTransport',j.idn_transport||'UDP');setText('protoIdnPort',j.idn_udp_port);setText('protoEtherTcp',j.etherdream_tcp_port);setText('protoEtherUdp',j.etherdream_udp_port);setText('protoIlwTransport',j.ilw_transport||'UDP');setText('protoIlwPort',j.ilw_udp_port);let a=j.active||{};setText('protoIdnActive',a.idn_enabled?'Enabled':'Disabled');setText('protoEtherActive',a.etherdream_enabled?'Enabled':'Disabled');setText('protoIlwActive',a.ilw_enabled?'Enabled':'Disabled');setClass('protoIdnActive',a.idn_enabled?'v status-ok':'v status-warn');setClass('protoEtherActive',a.etherdream_enabled?'v status-ok':'v status-warn');setClass('protoIlwActive',a.ilw_enabled?'v status-ok':'v status-warn');setText('protoFb4Active',a.fb4_enabled?'Enabled':'Disabled');setClass('protoFb4Active',a.fb4_enabled?'v status-ok':'v status-warn');setProtoMsg(j.reboot_required?'Saved settings pending restart':'Settings are saved to flash and applied on boot.',j.reboot_required?'ok':'');}).catch(e=>setProtoMsg('Protocol settings load failed','err'));}"
+"function saveProtocolSettings(){let p=new URLSearchParams();p.set('sd_ilda_enabled','1');p.set('idn_enabled',checked('protoIdnEnabled')?'1':'0');p.set('etherdream_enabled',checked('protoEtherEnabled')?'1':'0');p.set('ilw_enabled',checked('protoIlwEnabled')?'1':'0');p.set('fb4_enabled',checked('protoFb4Enabled')?'1':'0');return fetch('/api/protocols/config',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:p.toString()}).then(r=>r.text().then(t=>{if(!r.ok){throw new Error(t.startsWith('ERR ')?t.substring(4):t);}setProtoMsg('Saved. Restart device to apply.','ok');loadProtocolSettings();return t;})).catch(e=>setProtoMsg(e.message||'Save failed','err'));}"
 "function loadNetworkSettings(){return fetch('/api/network/config').then(r=>r.json()).then(j=>{setChecked('netApEnabled',j.wifi_ap_enabled);setVal('netApSsid',j.wifi_ap_ssid);setVal('netApPass','');setChecked('netStaEnabled',j.wifi_sta_enabled);setVal('netStaSsid',j.wifi_sta_ssid);setVal('netStaPass','');setVal('netHostname',j.hostname);setVal('netIpMode',j.ip_mode);setVal('netStaticIp',j.static_ip);setVal('netStaticMask',j.static_netmask);setVal('netStaticGateway',j.static_gateway);setVal('netStaticDns',j.static_dns);updateIpFields();let s=j.status||{};setText('netEthState',s.eth_link?(s.eth_has_ip?'Ready':'Link only'):'Disconnected');setText('netEthIp',s.eth_has_ip?s.eth_ip:'--');setText('netApIp',s.wifi_ap_enabled?s.wifi_ap_ip:'Disabled');setText('netStaState',!j.wifi_sta_enabled?'Disabled':(s.wifi_sta_connected?'Connected':'Connecting'));setText('netStaIp',s.wifi_sta_connected?s.wifi_sta_ip:'--');setNetMsg(j.reboot_required?'Saved settings pending restart':'Settings are saved to flash and applied on boot.',j.reboot_required?'ok':'');}).catch(e=>setNetMsg('Network settings load failed','err'));}"
 "function saveNetworkSettings(){let p=new URLSearchParams();let apPass=val('netApPass');let staPass=val('netStaPass');p.set('ap_enabled',checked('netApEnabled')?'1':'0');p.set('ap_ssid',val('netApSsid'));if(apPass)p.set('ap_password',apPass);p.set('sta_enabled',checked('netStaEnabled')?'1':'0');p.set('sta_ssid',val('netStaSsid'));if(staPass)p.set('sta_password',staPass);p.set('hostname',val('netHostname'));p.set('ip_mode',val('netIpMode'));p.set('static_ip',val('netStaticIp'));p.set('static_netmask',val('netStaticMask'));p.set('static_gateway',val('netStaticGateway'));p.set('static_dns',val('netStaticDns'));return fetch('/api/network/config',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:p.toString()}).then(r=>r.text().then(t=>{if(!r.ok){throw new Error(t.startsWith('ERR ')?t.substring(4):t);}setNetMsg('Saved. Restart device to apply.','ok');loadNetworkSettings();return t;})).catch(e=>setNetMsg(e.message||'Save failed','err'));}"
 "function restartDevice(){if(!confirm('Restart device now?'))return;fetch('/api/system/reboot',{method:'POST'}).then(()=>{setNetMsg('Restarting...','ok');setProtoMsg('Restarting...','ok');setSystemMsg('Restarting...','ok');}).catch(e=>{setNetMsg('Restart failed','err');setProtoMsg('Restart failed','err');setSystemMsg('Restart failed','err');});}"
@@ -1930,12 +1976,12 @@ static const char *html_page =
 "function goSdParent(){let i=currentSdPath.lastIndexOf('/');loadSdFiles(i<0?'':currentSdPath.slice(0,i));}"
 "function loadSdFiles(path){if(path===undefined)path=currentSdPath;let url='/api/sd/list';if(path)url+='?path='+encodeURIComponent(path);fetch(url).then(r=>r.json()).then(j=>{let body=document.getElementById('fileRows');if(!body)return;body.replaceChildren();currentSdPath=j.current||'';setText('sdCurrentPath','/'+currentSdPath);let up=document.getElementById('sdUpBtn');if(up)up.disabled=!currentSdPath;if(!j.files)return;j.files.forEach(f=>{let tr=document.createElement('tr');tr.dataset.path=f.browse_path||'';if(f.browse_path===previewPath)tr.classList.add('previewSelected');let name=document.createElement('td');name.textContent=f.name;tr.appendChild(name);let size=document.createElement('td');size.className='sizeCell';size.textContent=f.is_dir?'--':fmtBytes(f.size);tr.appendChild(size);let action=document.createElement('td');action.className='actionCell';if(f.is_dir){let open=document.createElement('button');open.textContent='Open';open.onclick=()=>loadSdFiles(f.browse_path);action.appendChild(open);}else if(f.name.toLowerCase().endsWith('.ild')){let preview=document.createElement('button');preview.className='previewBtn';preview.textContent='Preview';preview.onclick=()=>{selectPreviewRow(f.browse_path);loadIldaPreview(f.browse_path,0);};action.appendChild(preview);let play=document.createElement('button');play.className='green playBtn';play.textContent='Play';play.onclick=()=>playIldaPath(f.path);action.appendChild(play);}else{action.textContent='--';}tr.appendChild(action);body.appendChild(tr);});}).catch(e=>{let body=document.getElementById('fileRows');if(body)body.replaceChildren();});}"
 "function syncSdFiles(j){let sig=[j.sd_inserted?1:0,j.sd_mounted?1:0,j.sd_file_count||0].join(':');if(sig!==lastSdSig){lastSdSig=sig;loadSdFiles();}}"
-"function syncProtocolRates(){setText('protoRateSd',fmtRate(rates.sd));setText('protoRateIdn',fmtRate(rates.idn));setText('protoRateEther',fmtRate(rates.ether));setText('protoRateIlw',fmtRate(rates.ilw));setText('protoStateSd',rates.sd>0?'Active':'Idle');setText('protoStateIdn',rates.idn>0?'Active':'Idle');setText('protoStateEther',rates.ether>0?'Active':'Idle');setText('protoStateIlw',rates.ilw>0?'Active':'Idle');setClass('protoStateSd',rates.sd>0?'v status-ok':'muted');setClass('protoStateIdn',rates.idn>0?'v status-ok':'muted');setClass('protoStateEther',rates.ether>0?'v status-ok':'muted');setClass('protoStateIlw',rates.ilw>0?'v status-ok':'muted');}"
+"function syncProtocolRates(){setText('protoRateSd',fmtRate(rates.sd));setText('protoRateIdn',fmtRate(rates.idn));setText('protoRateEther',fmtRate(rates.ether));setText('protoRateIlw',fmtRate(rates.ilw));setText('protoRateFb4',fmtRate(rates.fb4));setText('protoStateSd',rates.sd>0?'Active':'Idle');setText('protoStateIdn',rates.idn>0?'Active':'Idle');setText('protoStateEther',rates.ether>0?'Active':'Idle');setText('protoStateIlw',rates.ilw>0?'Active':'Idle');setClass('protoStateSd',rates.sd>0?'v status-ok':'muted');setClass('protoStateIdn',rates.idn>0?'v status-ok':'muted');setClass('protoStateEther',rates.ether>0?'v status-ok':'muted');setClass('protoStateIlw',rates.ilw>0?'v status-ok':'muted');setText('protoStateFb4',rates.fb4>0?'Active':'Idle');setClass('protoStateFb4',rates.fb4>0?'v status-ok':'muted');}"
 "function countFromBase(j,k){let b=diagBase?Number(diagBase[k]||0):0;return Math.max(0,Number(j[k]||0)-b);}"
 "function syncDiagnosticTotals(j){setText('diagPackets',countFromBase(j,'remote_stream_packets'));setText('diagPayloadErrors',countFromBase(j,'remote_payload_errors'));setText('diagUnderruns',countFromBase(j,'remote_underruns'));setText('diagBadPackets',countFromBase(j,'remote_stream_bad_packets'));setText('diagDroppedPackets',countFromBase(j,'remote_stream_dropped_packets'));setText('diagRxTimeouts',countFromBase(j,'remote_stream_rx_timeouts'));}"
 "function resetDiagnosticCounters(){if(!lastRpStatus)return;diagBase={remote_stream_packets:Number(lastRpStatus.remote_stream_packets||0),remote_payload_errors:Number(lastRpStatus.remote_payload_errors||0),remote_underruns:Number(lastRpStatus.remote_underruns||0),remote_stream_bad_packets:Number(lastRpStatus.remote_stream_bad_packets||0),remote_stream_dropped_packets:Number(lastRpStatus.remote_stream_dropped_packets||0),remote_stream_rx_timeouts:Number(lastRpStatus.remote_stream_rx_timeouts||0)};syncDiagnosticTotals(lastRpStatus);}"
-"function calcRates(j){let now=Date.now();if(prev){let dt=(now-prev.t)/1000;if(dt>0){rates.underruns=Math.max(0,(j.remote_underruns-prev.underruns)/dt);rates.payload=Math.max(0,(j.remote_payload_errors-prev.payload)/dt);rates.packets=Math.max(0,(j.remote_stream_packets-prev.packets)/dt);rates.bad=Math.max(0,(j.remote_stream_bad_packets-prev.bad)/dt);rates.dropped=Math.max(0,(j.remote_stream_dropped_packets-prev.dropped)/dt);rates.rxTimeouts=Math.max(0,(j.remote_stream_rx_timeouts-prev.rxTimeouts)/dt);rates.sd=Math.max(0,((j.stream_sd_ilda_samples||0)-prev.sd)/dt);rates.idn=Math.max(0,((j.stream_idn_samples||0)-prev.idn)/dt);rates.ether=Math.max(0,((j.stream_etherdream_samples||0)-prev.ether)/dt);rates.ilw=Math.max(0,((j.stream_ilw_samples||0)-prev.ilw)/dt);}}prev={t:now,underruns:j.remote_underruns,payload:j.remote_payload_errors,packets:j.remote_stream_packets,bad:j.remote_stream_bad_packets,dropped:j.remote_stream_dropped_packets,rxTimeouts:j.remote_stream_rx_timeouts,sd:j.stream_sd_ilda_samples||0,idn:j.stream_idn_samples||0,ether:j.stream_etherdream_samples||0,ilw:j.stream_ilw_samples||0};}"
-"function resetUiCounters(){prev=null;rates={underruns:0,payload:0,packets:0,bad:0,dropped:0,rxTimeouts:0,sd:0,idn:0,ether:0,ilw:0};syncProtocolRates();}"
+"function calcRates(j){let now=Date.now();if(prev){let dt=(now-prev.t)/1000;if(dt>0){rates.underruns=Math.max(0,(j.remote_underruns-prev.underruns)/dt);rates.payload=Math.max(0,(j.remote_payload_errors-prev.payload)/dt);rates.packets=Math.max(0,(j.remote_stream_packets-prev.packets)/dt);rates.bad=Math.max(0,(j.remote_stream_bad_packets-prev.bad)/dt);rates.dropped=Math.max(0,(j.remote_stream_dropped_packets-prev.dropped)/dt);rates.rxTimeouts=Math.max(0,(j.remote_stream_rx_timeouts-prev.rxTimeouts)/dt);rates.sd=Math.max(0,((j.stream_sd_ilda_samples||0)-prev.sd)/dt);rates.idn=Math.max(0,((j.stream_idn_samples||0)-prev.idn)/dt);rates.ether=Math.max(0,((j.stream_etherdream_samples||0)-prev.ether)/dt);rates.ilw=Math.max(0,((j.stream_ilw_samples||0)-prev.ilw)/dt);rates.fb4=Math.max(0,((j.stream_fb4_samples||0)-prev.fb4)/dt);}}prev={t:now,underruns:j.remote_underruns,payload:j.remote_payload_errors,packets:j.remote_stream_packets,bad:j.remote_stream_bad_packets,dropped:j.remote_stream_dropped_packets,rxTimeouts:j.remote_stream_rx_timeouts,sd:j.stream_sd_ilda_samples||0,idn:j.stream_idn_samples||0,ether:j.stream_etherdream_samples||0,ilw:j.stream_ilw_samples||0,fb4:j.stream_fb4_samples||0};}"
+"function resetUiCounters(){prev=null;rates={underruns:0,payload:0,packets:0,bad:0,dropped:0,rxTimeouts:0,sd:0,idn:0,ether:0,ilw:0,fb4:0};syncProtocolRates();}"
 "function setText(id,v){let e=document.getElementById(id);if(e)e.innerText=v;}"
 "function setClass(id,v){let e=document.getElementById(id);if(e)e.className=v;}"
 "function setButtonState(running){}"

@@ -7,6 +7,7 @@ typedef enum {
     PROTOCOL_STREAM_IDN,
     PROTOCOL_STREAM_ETHERDREAM,
     PROTOCOL_STREAM_ILW,
+    PROTOCOL_STREAM_FB4,
 } protocol_stream_source_t;
 
 typedef struct {
@@ -14,11 +15,13 @@ typedef struct {
     uint32_t idn_samples;
     uint32_t etherdream_samples;
     uint32_t ilw_samples;
+    uint32_t fb4_samples;
     /* Samples a protocol received but could not queue (its ring was full). */
     uint32_t sd_ilda_dropped;
     uint32_t idn_dropped;
     uint32_t etherdream_dropped;
     uint32_t ilw_dropped;
+    uint32_t fb4_dropped;
 } protocol_stream_stats_t;
 
 void protocol_stream_stats_add_samples(protocol_stream_source_t source, uint32_t samples);

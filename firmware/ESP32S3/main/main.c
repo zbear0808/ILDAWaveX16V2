@@ -18,6 +18,7 @@
 #include "etherdream_protocol.h"
 #include "idn_protocol.h"
 #include "ilw_protocol.h"
+#include "fb4_protocol.h"
 
 static const char *TAG = "main";
 
@@ -81,6 +82,16 @@ void app_main(void)
         ESP_ERROR_CHECK(ilw_protocol_start());
     } else {
         ESP_LOGI(TAG, "ILW-UDP protocol server disabled");
+    }
+
+    if (protocols.fb4_enabled) {
+        ESP_LOGI(TAG, "Starting FB4 emulation");
+        ret = fb4_protocol_start();
+        if (ret != ESP_OK) {
+            ESP_LOGE(TAG, "FB4 emulation failed to start: %s", esp_err_to_name(ret));
+        }
+    } else {
+        ESP_LOGI(TAG, "FB4 emulation disabled");
     }
 
     status_led_set_booting(false);

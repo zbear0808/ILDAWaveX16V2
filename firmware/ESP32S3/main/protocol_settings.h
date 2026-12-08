@@ -9,6 +9,7 @@ typedef struct {
     bool idn_enabled;
     bool etherdream_enabled;
     bool ilw_enabled;
+    bool fb4_enabled;
 } protocol_settings_t;
 
 esp_err_t protocol_settings_start(void);

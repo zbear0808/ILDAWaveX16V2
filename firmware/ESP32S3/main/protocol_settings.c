@@ -33,6 +33,8 @@ static void protocol_settings_set_defaults(protocol_settings_t *settings)
     settings->idn_enabled = ENABLE_IDN_PROTOCOL != 0;
     settings->etherdream_enabled = ENABLE_ETHERDREAM_PROTOCOL != 0;
     settings->ilw_enabled = ENABLE_ILW_PROTOCOL != 0;
+    /* Opt-in: it needs the operator's key table, and BEYOND scans for it. */
+    settings->fb4_enabled = false;
 }
 
 static bool settings_equal(const protocol_settings_t *a, const protocol_settings_t *b)
@@ -40,7 +42,8 @@ static bool settings_equal(const protocol_settings_t *a, const protocol_settings
     return a->sd_ilda_enabled == b->sd_ilda_enabled &&
            a->idn_enabled == b->idn_enabled &&
            a->etherdream_enabled == b->etherdream_enabled &&
-           a->ilw_enabled == b->ilw_enabled;
+           a->ilw_enabled == b->ilw_enabled &&
+           a->fb4_enabled == b->fb4_enabled;
 }
 
 static void enforce_fixed_settings(protocol_settings_t *settings)
@@ -76,6 +79,10 @@ static esp_err_t protocol_settings_load(protocol_settings_t *settings)
         settings->ilw_enabled = value != 0;
     }
 
+    if (nvs_get_u8(nvs, "fb4_en", &value) == ESP_OK) {
+        settings->fb4_enabled = value != 0;
+    }
+
     nvs_close(nvs);
     enforce_fixed_settings(settings);
 
@@ -96,6 +103,7 @@ esp_err_t protocol_settings_start(void)
     ESP_LOGI(TAG, "IDN protocol: %s", s_active_settings.idn_enabled ? "enabled" : "disabled");
     ESP_LOGI(TAG, "Ether Dream protocol: %s", s_active_settings.etherdream_enabled ? "enabled" : "disabled");
     ESP_LOGI(TAG, "ILW-UDP protocol: %s", s_active_settings.ilw_enabled ? "enabled" : "disabled");
+    ESP_LOGI(TAG, "FB4 emulation: %s", s_active_settings.fb4_enabled ? "enabled" : "disabled");
 
     return ESP_OK;
 }
@@ -156,6 +164,7 @@ esp_err_t protocol_settings_save(const protocol_settings_t *settings)
     ret = nvs_set_u8(nvs, "idn_en", next.idn_enabled ? 1 : 0);
     if (ret == ESP_OK) ret = nvs_set_u8(nvs, "ed_en", next.etherdream_enabled ? 1 : 0);
     if (ret == ESP_OK) ret = nvs_set_u8(nvs, "ilw_en", next.ilw_enabled ? 1 : 0);
+    if (ret == ESP_OK) ret = nvs_set_u8(nvs, "fb4_en", next.fb4_enabled ? 1 : 0);
     if (ret == ESP_OK) ret = nvs_commit(nvs);
 
     nvs_close(nvs);
